@@ -7,36 +7,79 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Check out project
+      - name: Checkout project
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK components
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Install SDK components
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Install Gradle 8.9
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Extract Android project
-        run: unzip -q MonoCounter-Android-Project.zip -d .
+      - name: Extract project
+        run: |
+          unzip -q MonoCounter-Android-Project.zip -d .
 
-      - name: Build debug APK
-        run: gradle -p MonoCounter :app:assembleDebug
+      - name: Fix widget XML
+        shell: bash
+        run: |
+          XML=$(find . -path '*/src/main/res/xml/counter_widget_info.xml' -print -quit)
+
+          if [ -z "$XML" ]; then
+            echo "Widget XML file not found"
+            find . -name '*.xml' | head -50
+            exit 1
+          fi
+
+          RES="${XML%/xml/counter_widget_info.xml}"
+
+          sed -i 's|android:description="[^"]*"|android:description="@string/app_widget_description"|' "$XML"
+
+          mkdir -p "$RES/values"
+
+          cat > "$RES/values/widget_strings.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_widget_description">Minimal monochrome date counters</string>
+          </resources>
+          EOF
+
+          echo "Widget XML fixed: $XML"
+
+      - name: Find Gradle project
+        id: project
+        shell: bash
+        run: |
+          SETTINGS=$(find . -name settings.gradle -o -name settings.gradle.kts | head -1)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "Gradle settings file not found"
+            exit 1
+          fi
+
+          echo "dir=$(dirname "$SETTINGS")" >> "$GITHUB_OUTPUT"
+
+      - name: Build APK
+        run: |
+          gradle -p "${{ steps.project.outputs.dir }}" :app:assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: MonoCounter-debug-apk
-          path: MonoCounter/app/build/outputs/apk/debug/app-debug.apk
+          path: '**/build/outputs/apk/debug/app-debug.apk'
           if-no-files-found: error
