@@ -6,46 +6,52 @@ on:
 
 jobs:
   build:
+    name: Compile Android Application
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Download repository
       - name: Checkout project
         uses: actions/checkout@v4
 
+      # 2. Install Java 17
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
+      # 3. Configure Android SDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install SDK components
+      # 4. Install required Android SDK packages
+      - name: Install Android SDK components
         run: |
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
+      # 5. Install Gradle 8.9
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
+      # 6. Extract Android project
       - name: Extract project
         run: |
           unzip -q MonoCounter-Android-Project.zip -d .
 
-      - name: Fix widget XML
+      # 7. Fix Android widget description XML
+      - name: Fix widget XML resources
         shell: bash
         run: |
-          XML=$(find . -path '*/src/main/res/xml/counter_widget_info.xml' -print -quit)
+          XML="MonoCounter/app/src/main/res/xml/counter_widget_info.xml"
+          RES="MonoCounter/app/src/main/res"
 
-          if [ -z "$XML" ]; then
-            echo "Widget XML file not found"
-            find . -name '*.xml' | head -50
+          if [ ! -f "$XML" ]; then
+            echo "Widget XML not found!"
             exit 1
           fi
-
-          RES="${XML%/xml/counter_widget_info.xml}"
 
           sed -i 's|android:description="[^"]*"|android:description="@string/app_widget_description"|' "$XML"
 
@@ -58,28 +64,63 @@ jobs:
           </resources>
           EOF
 
-          echo "Widget XML fixed: $XML"
-
-      - name: Find Gradle project
-        id: project
+      # 8. Fix Java and Kotlin JVM compatibility
+      - name: Configure JVM 17
         shell: bash
         run: |
-          SETTINGS=$(find . -name settings.gradle -o -name settings.gradle.kts | head -1)
+          python3 <<'PY'
+          from pathlib import Path
 
-          if [ -z "$SETTINGS" ]; then
-            echo "Gradle settings file not found"
-            exit 1
-          fi
+          path = Path("MonoCounter/app/build.gradle.kts")
+          content = path.read_text()
 
-          echo "dir=$(dirname "$SETTINGS")" >> "$GITHUB_OUTPUT"
+          if "compileOptions {" not in content:
+              block = """
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+          """
+              content = content.replace(
+                  "    defaultConfig {",
+                  block + "\n    defaultConfig {",
+                  1
+              )
 
-      - name: Build APK
+          if "kotlinOptions {" not in content:
+              block = """
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          """
+              content = content.replace(
+                  "    defaultConfig {",
+                  block + "\n    defaultConfig {",
+                  1
+              )
+
+          path.write_text(content)
+          print("Java and Kotlin JVM targets configured for 17")
+          PY
+
+      # 9. Verify project files
+      - name: Verify project
         run: |
-          gradle -p "${{ steps.project.outputs.dir }}" :app:assembleDebug
+          test -f MonoCounter/settings.gradle.kts
+          test -f MonoCounter/app/build.gradle.kts
+          test -f MonoCounter/app/src/main/AndroidManifest.xml
+          echo "Project verification passed"
 
-      - name: Upload APK
+      # 10. Build APK
+      - name: Build debug APK
+        run: |
+          gradle -p MonoCounter clean :app:assembleDebug --stacktrace
+
+      # 11. Upload generated APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: MonoCounter-debug-apk
-          path: '**/build/outputs/apk/debug/app-debug.apk'
+          path: MonoCounter/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14
